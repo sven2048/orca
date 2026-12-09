@@ -164,8 +164,10 @@ booted in 12 seconds, attached, launched, and returned an accessibility tree.
 The next blocker was actual input: the helper refused taps because Device Hub owned
 input. The documented repair was applied only to this synthetic device; subsequent
 helper kill/attach did not return for minutes, the previous helper exited, and the AX
-port refused connections. The worker did not quit the shared Device Hub or restart Orca
-services, which could disrupt other work. No video pairing, attachment tap, progress
+port refused connections. Attach and AX later recovered, but another tap again returned
+`emulator_input_blocked` and the confirmation screen did not change. The final blocker
+is persistent Device Hub input ownership, not permanent helper failure. The worker did
+not quit the shared Device Hub or restart Orca services, which could disrupt other work. No video pairing, attachment tap, progress
 screen, or first frame was reached on this alternative either. These alternative-device
 observations are the HTML worker's coordinated evidence, not a video measurement.
 Its local screenshot is `/tmp/orca-html-e2e/alternate-app.png`.
