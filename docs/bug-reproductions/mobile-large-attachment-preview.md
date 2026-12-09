@@ -86,7 +86,7 @@ The first published implementation commit is `d2b0403fa5c91e84d416b724b1adbf0399
 the verified follow-up is `9533ea990f1cf0a488b309055e5ca517aba0be1e` (diagnostic-script
 assertions and evidence only).
 
-## iOS normal-entry verification: blocked at simulator startup
+## iOS normal-entry verification: blocked by local simulator tooling
 
 Independent device: `7426F61B-7B66-49C4-A9B7-00001DE8BB3A`, named
 `Orca Attachment 62173 Isolated`, iPhone 17 Pro / iOS 26.5, Xcode 27.2 (27B52).
@@ -152,8 +152,30 @@ Local diagnostic artifacts are under `/tmp/orca-62173-tools/`: `pod-install.log`
 `xcodebuild.log` (intentionally interrupted), `simulator-first-boot.log`,
 `simulator-reboot.log`, `migration-detail.log`, `boot-state.png`, and
 `simulator-launch.log`. These system logs are not committed or uploaded.
-No iOS progress, first frame, Direct/Relay comparison, MOV playback, or normal-entry
-acceptance is claimed. The independent device has no user pairing data.
+A coordinated second attempt used a separate temporary device set and iPhone 16 / iOS
+26.5. The HTML worker observed boot completion in 83 seconds, successful installation,
+and successful launch after one 25-second launch timeout. Its screenshot shows Orca's
+Development Build / Metro confirmation screen. Because the current emulator backend and
+serve-sim only enumerate the default device set, we identified the official cross-set
+`simctl clone <device> <name> <destination device set>` route. The worker cloned only this
+synthetic device to the default set; clone `9BD1D8F2-16A5-4490-947C-CE2FC7BA98B8`
+booted in 12 seconds, attached, launched, and returned an accessibility tree.
+
+The next blocker was actual input: the helper refused taps because Device Hub owned
+input. The documented repair was applied only to this synthetic device; subsequent
+helper kill/attach did not return for minutes, the previous helper exited, and the AX
+port refused connections. The worker did not quit the shared Device Hub or restart Orca
+services, which could disrupt other work. No video pairing, attachment tap, progress
+screen, or first frame was reached on this alternative either. These alternative-device
+observations are the HTML worker's coordinated evidence, not a video measurement.
+Its local screenshot is `/tmp/orca-html-e2e/alternate-app.png`.
+
+The two video fixture hosts (16768 baseline, 16769 fixed) had separate synthetic pairing
+keys and the same video file / 100 ms delay. They and Metro were stopped after validation
+was blocked; their prepared assets and logs remain under `/tmp/orca-62173-tools/` for
+resumption. No iOS progress, first frame, Direct/Relay comparison, MOV playback, or
+normal-entry acceptance is claimed. Completing that acceptance requires a working
+background simulator input path or an independently available test device.
 
 Merge point with HTML preview work: only the audio/video download effect in
 `MobileChatAttachmentFilePreview.tsx` changes; the route dispatch and imports are untouched.
