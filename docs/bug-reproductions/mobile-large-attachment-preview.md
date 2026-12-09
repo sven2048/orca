@@ -73,7 +73,17 @@ The existing four `agent-session-attachment-paged-read.test.ts` invariants passe
 an esbuild bundle and isolated Vitest 5.1.2 config while root dependencies were unavailable:
 exact roundtrip, oversize/version refusal, out-of-order assembly, and rejected prefetch /
 early iterator return without unhandled rejections. No new UI unit tests were added.
-Targeted oxfmt/oxlint and `git diff --check` pass. Repository gate is pending dependency setup.
+After dependency setup, the normal command
+`ORCA_BACKGROUND_LAUNCH=1 pnpm test src/shared/agent-session/agent-session-attachment-paged-read.test.ts --maxWorkers=2`
+also passed all four tests. `mobile/node_modules/.bin/tsc --noEmit -p mobile/tsconfig.json`
+passed. Targeted oxfmt/oxlint and `git diff --check` pass. `pnpm check:changed` initially
+found five diagnostic-script type assertions; these were replaced with a typed browser
+global and schema parsing, and the final gate passed all 18 checks in 42.9 seconds.
+`pnpm build:mobile-web` passed, producing verified build ID
+`a434f08f9f3c09d9edf41b678dfc5c38bdca9f1d47de88adb0d5efefb73f76ce`.
+
+The first published implementation commit is `d2b0403fa5c91e84d416b724b1adbf0399f8f10a`;
+the follow-up removes only diagnostic-script assertions and updates this evidence.
 
 ## iOS normal-entry verification: pending
 
@@ -91,6 +101,10 @@ CocoaPods and attempted `gem install cocoapods --no-document` on system Ruby 2.6
 The command was stopped before installation/launch: Expo's subsequent simulator launch
 calls `activateWindowAsync`, ignoring the background environment variable. Further work
 uses temporary user-space CocoaPods and separate xcodebuild/simctl commands.
+Bundler 2.4.22 and CocoaPods 1.16.2 now install under `/tmp/orca-62173-tools/gems`, using
+ActiveSupport 6.1.7.10, concurrent-ruby 1.3.4 and ffi 1.17.2 arm64-darwin. ffi 1.16.3
+failed with `invalid CFI advance_loc expression` under Xcode 27; the precompiled 1.17.2
+package resolved that failure. `bundle exec pod install` is now running independently.
 No iOS progress, first frame, Direct/Relay comparison, or normal-entry acceptance is
 claimed yet. The independent device has no user pairing data.
 

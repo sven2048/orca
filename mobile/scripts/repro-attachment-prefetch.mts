@@ -10,6 +10,12 @@ import { WebSocketServer } from 'ws'
 import { readAttachmentTextChunk } from '../../src/main/native-chat/agent-session-attachments/agent-session-attachment-text-read'
 import { remoteFileContentBudget } from '../../src/main/runtime/rpc/methods/files/files-remote-content-budget'
 
+declare global {
+  interface Window {
+    repro: typeof import('./repro-attachment-prefetch-browser')
+  }
+}
+
 async function main() {
   const [sample, chrome] = process.argv.slice(2)
   if (!sample || !chrome) {
@@ -105,11 +111,7 @@ async function main() {
         maxActive = 0
         const result = await page.evaluate(
           async ({ url, path, concurrency }) => {
-            return await (
-              window as unknown as {
-                repro: { measure: (...args: unknown[]) => Promise<{ sha256: string }> }
-              }
-            ).repro.measure(url, path, concurrency)
+            return await window.repro.measure(url, path, concurrency)
           },
           { url: `ws://127.0.0.1:${address.port}`, path, concurrency }
         )
@@ -124,11 +126,7 @@ async function main() {
     console.log(
       await page.evaluate(
         async ({ url, path }) => {
-          return await (
-            window as unknown as {
-              repro: { verifyCancellation: (...args: string[]) => Promise<string> }
-            }
-          ).repro.verifyCancellation(url, path)
+          return await window.repro.verifyCancellation(url, path)
         },
         { url: `ws://127.0.0.1:${address.port}`, path }
       )

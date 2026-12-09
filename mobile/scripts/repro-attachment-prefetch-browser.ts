@@ -3,6 +3,7 @@ import { createMobileChatAttachmentReader } from '../src/files/attachments/mobil
 import { createMobileMediaSink } from '../src/files/media/mobile-media-preview-cache'
 import { decodeCanonicalBase64Bytes } from '../src/transport/encryption/base64-byte-codec'
 import { RpcClientRequestTracker } from '../src/transport/rpc/rpc-client-request-tracker'
+import { attachmentTextChunkSchema } from '../../src/shared/attachment-text/attachment-text-source'
 
 async function connect(url: string) {
   const socket = new WebSocket(url)
@@ -33,7 +34,7 @@ export async function verifyCancellation(url: string, path: string) {
   for (const disconnect of [false, true]) {
     const { socket, tracker, client } = await connect(url)
     const read = createMobileChatAttachmentReader(client)
-    const probe = (await read({ path, offset: 0, length: 1 })) as { snapshot: string }
+    const probe = attachmentTextChunkSchema.parse(await read({ path, offset: 0, length: 1 }))
     const controller = new AbortController()
     const pending = Promise.allSettled(
       [0, 262143, 524286].map((offset) =>
