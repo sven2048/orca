@@ -83,9 +83,10 @@ global and schema parsing, and the final gate passed all 18 checks in 42.9 secon
 `a434f08f9f3c09d9edf41b678dfc5c38bdca9f1d47de88adb0d5efefb73f76ce`.
 
 The first published implementation commit is `d2b0403fa5c91e84d416b724b1adbf0399f8f10a`;
-the follow-up removes only diagnostic-script assertions and updates this evidence.
+the verified follow-up is `9533ea990f1cf0a488b309055e5ca517aba0be1e` (diagnostic-script
+assertions and evidence only).
 
-## iOS normal-entry verification: pending
+## iOS normal-entry verification: blocked at simulator startup
 
 Independent device: `7426F61B-7B66-49C4-A9B7-00001DE8BB3A`, named
 `Orca Attachment 62173 Isolated`, iPhone 17 Pro / iOS 26.5, Xcode 27.2 (27B52).
@@ -104,9 +105,55 @@ uses temporary user-space CocoaPods and separate xcodebuild/simctl commands.
 Bundler 2.4.22 and CocoaPods 1.16.2 now install under `/tmp/orca-62173-tools/gems`, using
 ActiveSupport 6.1.7.10, concurrent-ruby 1.3.4 and ffi 1.17.2 arm64-darwin. ffi 1.16.3
 failed with `invalid CFI advance_loc expression` under Xcode 27; the precompiled 1.17.2
-package resolved that failure. `bundle exec pod install` is now running independently.
-No iOS progress, first frame, Direct/Relay comparison, or normal-entry acceptance is
-claimed yet. The independent device has no user pairing data.
+package resolved that failure. `bundle exec pod install` completed all 139 pods.
+These tools were installed only under `/tmp`; system Ruby and global settings were unchanged.
+
+```sh
+# With temporary Node 24.11.1 / pnpm on PATH, from mobile/ios:
+GEM_HOME=/tmp/orca-62173-tools/gems GEM_PATH=/tmp/orca-62173-tools/gems BUNDLE_GEMFILE=/tmp/orca-62173-tools/Gemfile /tmp/orca-62173-tools/gems/bin/bundle exec pod install
+# From repository root:
+ORCA_BACKGROUND_LAUNCH=1 xcodebuild -workspace mobile/ios/Orca.xcworkspace -scheme Orca -configuration Debug -sdk iphonesimulator -destination id=7426F61B-7B66-49C4-A9B7-00001DE8BB3A -derivedDataPath /tmp/orca-62173-tools/DerivedData -jobs 2 CODE_SIGNING_ALLOWED=NO build
+```
+
+The local build progressed through ReactFabric without a compiler error, then was
+intentionally interrupted to avoid duplicating the HTML worker's build on this heavily
+loaded host. That worker's same native fingerprint
+`dfa2a311b07d59d5765ded1d8e46d003fbdbc760` completed `BUILD SUCCEEDED`, exit 0;
+its completed `Orca.app` was reused read-only. This change affects the host-served web
+bundle, not native-shell inputs. Both web packages built successfully:
+
+- Baseline: `b8571bb0784a1271774abe4e4b96dc262a71d95e2d9df8f4dde1b546c77e3a82`.
+- Fixed: `a434f08f9f3c09d9edf41b678dfc5c38bdca9f1d47de88adb0d5efefb73f76ce`.
+
+A localhost synthetic host (port 16768) and Metro (18081) were prepared with independent
+pairing data, a 20 MiB generated video, 100 ms delayed real attachment reads, and chat /
+work-item fixture responses. They were not reached through the iOS UI.
+
+```sh
+xcrun simctl boot 7426F61B-7B66-49C4-A9B7-00001DE8BB3A
+xcrun simctl bootstatus 7426F61B-7B66-49C4-A9B7-00001DE8BB3A -b
+xcrun simctl install 7426F61B-7B66-49C4-A9B7-00001DE8BB3A /tmp/orca-html-ios-derived/Build/Products/Debug-iphonesimulator/Orca.app
+xcrun simctl launch 7426F61B-7B66-49C4-A9B7-00001DE8BB3A com.stably.orca.mobile
+```
+
+First boot spent over 12 minutes in data migration, reaching CoreLocationMigrator.
+A single shutdown/boot of this device returned to the same migration and exceeded
+five minutes again. The system log reports
+`Migration plugin com.apple.locationd.migrator still running after 5 minutes` and a
+precautionary stackshot for a possibly hung migration. The screenshot shows the Apple
+logo/progress bar, not Orca; the emulator accessibility request timed out. Installation
+and launch were attempted but did not return while the simulator was blocked; both
+were explicitly terminated with SIGTERM (exit 143), not reported as successful. The
+isolated device was subsequently shut down successfully with a 30-second bounded command.
+No migration bypass, runtime modification, global service restart, or existing-device
+reset was performed. This is a simulator startup failure, not a video transfer measurement.
+
+Local diagnostic artifacts are under `/tmp/orca-62173-tools/`: `pod-install.log`,
+`xcodebuild.log` (intentionally interrupted), `simulator-first-boot.log`,
+`simulator-reboot.log`, `migration-detail.log`, `boot-state.png`, and
+`simulator-launch.log`. These system logs are not committed or uploaded.
+No iOS progress, first frame, Direct/Relay comparison, MOV playback, or normal-entry
+acceptance is claimed. The independent device has no user pairing data.
 
 Merge point with HTML preview work: only the audio/video download effect in
 `MobileChatAttachmentFilePreview.tsx` changes; the route dispatch and imports are untouched.
