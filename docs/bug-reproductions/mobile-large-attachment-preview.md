@@ -1,0 +1,98 @@
+# Mobile large attachment preview (#62173)
+
+Base: fork `sven2048/orca` main `d07178b9ec6ea7ab3c5c0aba210b56949c93b85b`.
+Branch: `sven2048/mobile-large-attachment-preview`.
+
+## Change and scope
+
+Chat's `use-mobile-file-tap-handlers` and work item's `openBotItemFile` both route stored
+attachments to `MobileFilePreviewScreen` with `source: chatAttachment`, then
+`MobileChatAttachmentRoute`. The current main still uses the shared range iterator's
+default concurrency of one. Audio and video now request three ranges at a time, using
+the existing snapshot-pinned ordered iterator. Images retain sequential reads. Errors
+abort outstanding reads and dispose the partial Blob sink immediately.
+
+No new host method, capability, stream, persistent cache, or native dependency is needed.
+Each payload remains 262,143 bytes, within the existing remote reply budget. At most
+786,429 raw bytes (1,048,572 Base64 characters) are prefetched per preview. The existing
+whole-file Blob still retains up to the attachment cap, and Blob creation can temporarily
+copy it. This does not make memory independent of file size.
+
+Playback still starts after download. This avoids introducing an HTTP range bridge or
+an AVAsset resource loader and preserves arbitrary MOV/MP4 index placement and seek.
+The benchmark checks MP4 seek only; MOV playback is not newly claimed as tested.
+Folder workspaces and execution-host routing retain their existing client selection.
+There is no transport-specific retry: failure cancels the preview, and existing Retry
+obtains a fresh reader/epoch/snapshot. Direct-to-Relay transitions are not silently replayed.
+
+## Reproducible transport experiment
+
+Date: 2026-12-10 Asia/Shanghai. Mac, Node 24.11.1, headless Chrome, viewport 390 × 844.
+Generate a two-second synthetic H.264 MP4 with:
+
+```sh
+ORCA_BACKGROUND_LAUNCH=1 swift docs/bug-reproductions/mobile-attachment-synthetic-video.swift /tmp/orca-synthetic.mp4
+ORCA_BACKGROUND_LAUNCH=1 pnpm exec tsx mobile/scripts/repro-attachment-prefetch.mts /tmp/orca-synthetic.mp4 '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+```
+
+The runner adds a random MP4 `free` box to reach exactly 20 MiB; this measures transfer of
+an incompressible payload, not decode complexity of a 20 MiB encoded movie. The same file
+is used for both window sizes in each run. A single uncompressed loopback WebSocket
+carries range replies and status probes every 200 ms. The browser uses the real mobile
+capability/epoch reader, RPC request tracker, Base64 decoder and Blob sink. The server
+uses the real authorized attachment range reader and mobile reply budget. An HTML video
+uses the production player's Blob media fragment and records `requestVideoFrameCallback`
+after muted play; it is not a mount of the normal navigation/UI or the React playback component.
+Elapsed time starts before capability probing and includes transfer and player startup.
+The final SHA-256 must match, and seeking to one second must complete.
+
+Latest recorded run (one sample per cell, while dependency installation was active):
+
+| Injected request delay / shared outgoing bandwidth | Window | Download s | First frame s | Status P95 ms | Status max ms |
+| -------------------------------------------------- | -----: | ---------: | ------------: | ------------: | ------------: |
+| 0 ms / uncapped                                    |      1 |      0.542 |         0.697 |           4.1 |           4.1 |
+| 0 ms / uncapped                                    |      3 |      0.535 |         0.570 |           8.1 |           8.1 |
+| 100 ms / uncapped                                  |      1 |      9.462 |         9.493 |         113.4 |         129.3 |
+| 100 ms / uncapped                                  |      3 |      3.160 |         3.186 |         103.8 |         103.8 |
+| 100 ms / 20 Mbit/s                                 |      1 |     20.348 |        20.374 |         233.9 |         248.4 |
+| 100 ms / 20 Mbit/s                                 |      3 |     11.723 |        11.753 |         432.8 |         464.1 |
+
+All six runs downloaded exactly 20,971,520 bytes, matched SHA-256
+`cbaed735b198a73a4c735ca35fa546b257fbb6448b80fa57d31009b8df16ce7f`, and sought to one
+second. Observed host range occupancy never exceeded the selected window. At 100 ms,
+the script also aborts three in-flight reads and separately simulates a generation change
+and disconnect, then delivers late replies: all reads reject and tracker size stays zero.
+
+The bandwidth model serializes response bytes FIFO; it explicitly exposes the fairness
+cost: faster bulk transfer can add approximately 200 ms to small-request P95 here. This
+is a bounded three-frame burst, not a priority guarantee. On very slow links it can cost
+more. Actual Direct/Relay framing, encryption, relay quotas, packet loss and iPhone CPU
+were not reproduced; the reported minute-scale symptom's additional cause is unresolved.
+
+The existing four `agent-session-attachment-paged-read.test.ts` invariants passed using
+an esbuild bundle and isolated Vitest 5.1.2 config while root dependencies were unavailable:
+exact roundtrip, oversize/version refusal, out-of-order assembly, and rejected prefetch /
+early iterator return without unhandled rejections. No new UI unit tests were added.
+Targeted oxfmt/oxlint and `git diff --check` pass. Repository gate is pending dependency setup.
+
+## iOS normal-entry verification: pending
+
+Independent device: `7426F61B-7B66-49C4-A9B7-00001DE8BB3A`, named
+`Orca Attachment 62173 Isolated`, iPhone 17 Pro / iOS 26.5, Xcode 27.2 (27B52).
+No existing iOSAssistant device was used. `mobile` frozen install succeeded.
+
+```sh
+cd mobile
+ORCA_BACKGROUND_LAUNCH=1 pnpm native ensure ios --device 7426F61B-7B66-49C4-A9B7-00001DE8BB3A
+```
+
+This reached fingerprint `dfa2a311b07d` MISS and successful Expo prebuild, then lacked
+CocoaPods and attempted `gem install cocoapods --no-document` on system Ruby 2.6.
+The command was stopped before installation/launch: Expo's subsequent simulator launch
+calls `activateWindowAsync`, ignoring the background environment variable. Further work
+uses temporary user-space CocoaPods and separate xcodebuild/simctl commands.
+No iOS progress, first frame, Direct/Relay comparison, or normal-entry acceptance is
+claimed yet. The independent device has no user pairing data.
+
+Merge point with HTML preview work: only the audio/video download effect in
+`MobileChatAttachmentFilePreview.tsx` changes; the route dispatch and imports are untouched.
