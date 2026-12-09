@@ -4741,7 +4741,8 @@
       "openOnComputer": "This file type can't be previewed on the phone. Open {{name}} on your computer.",
       "hostUpdateFeature": "Attachment previews need a newer version.",
       "loading": "Loading attachment…",
-      "markdownTruncated": "Showing first {{loaded}} of {{total}}. Tap Source for the rest."
+      "markdownTruncated": "Showing first {{loaded}} of {{total}}. Tap Source for the rest.",
+      "htmlTooLarge": "This HTML file is too large to preview. Tap Source to read it."
     }
   },
   "sourceControl": {
