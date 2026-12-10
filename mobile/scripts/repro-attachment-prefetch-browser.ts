@@ -61,7 +61,12 @@ export async function verifyCancellation(url: string, path: string) {
   return 'abort and disconnect reject all three requests; late replies leave no tracked requests'
 }
 
-export async function measure(url: string, path: string, concurrency: number) {
+export async function measure(
+  url: string,
+  path: string,
+  concurrency: number,
+  maxPrefetchReadMs?: number
+) {
   const { socket, client } = await connect(url)
   const read = createMobileChatAttachmentReader(client)
   const controller = new AbortController()
@@ -98,7 +103,7 @@ export async function measure(url: string, path: string, concurrency: number) {
       (request) => read(request, controller.signal),
       path,
       256 * 1024 * 1024,
-      { concurrency }
+      { concurrency, maxPrefetchReadMs }
     )) {
       sink.append(decodeCanonicalBase64Bytes(range.base64)!)
       size = range.offset
@@ -124,6 +129,7 @@ export async function measure(url: string, path: string, concurrency: number) {
     pings.sort((a, b) => a - b)
     return {
       concurrency,
+      maxPrefetchReadMs,
       size,
       downloadMs,
       firstFrameMs,

@@ -118,8 +118,8 @@ function MobileChatAttachmentFilePreview({
         (request) => read(request, controller.signal),
         path,
         AGENT_SESSION_ATTACHMENT_MAX_BYTES,
-        // Keep the shared RPC link's prefetch bounded to less than 1 MiB of raw media.
-        { concurrency: kind === 'video' || kind === 'audio' ? 3 : 1 }
+        // Match the bulk-read window; slow links stay sequential so foreground replies can interleave.
+        { concurrency: kind === 'video' || kind === 'audio' ? 2 : 1, maxPrefetchReadMs: 500 }
       )) {
         const bytes = decodeCanonicalBase64Bytes(range.base64)
         if (!bytes) {

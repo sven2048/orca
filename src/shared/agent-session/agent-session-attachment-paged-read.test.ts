@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import type { AttachmentTextRequest } from '../attachment-text/attachment-text-source'
 import {
   attachmentBase64Ranges,
@@ -110,6 +110,51 @@ it('reassembles out-of-order concurrent range reads in strictly ascending offset
   expect(offsets).toEqual([...offsets].sort((a, b) => a - b))
   expect(offsets.at(-1)).toBe(bytes.length)
   expect(Buffer.from(parts.join(''), 'base64').equals(bytes)).toBe(true)
+})
+
+it('admits one initial range and permanently drains to one after a slow read, including late fast replies', async () => {
+  const bytes = Buffer.alloc(2_000_000, 7)
+  const source = host([bytes])
+  let now = 0
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const pending: (() => void)[] = []
+  const read = (request: AttachmentTextRequest) =>
+    request.length === 1
+      ? source.read(request)
+      : new Promise<unknown>((resolve) => pending.push(() => resolve(source.read(request))))
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+  try {
+    const done = readAttachmentBase64InRanges(read, '/video.mp4', 3_000_000, {
+      concurrency: 2,
+      maxPrefetchReadMs: 500
+    })
+    await settle()
+    expect(pending).toHaveLength(1)
+    now = 100
+    pending.shift()!()
+    await settle()
+    expect(pending).toHaveLength(2)
+    now = 200
+    pending.shift()!()
+    await settle()
+    expect(pending).toHaveLength(2)
+    now = 650
+    pending.shift()!()
+    await settle()
+    expect(pending).toHaveLength(1)
+    now = 651
+    pending.shift()!()
+    await settle()
+    expect(pending).toHaveLength(1)
+    while (pending.length) {
+      expect(pending).toHaveLength(1)
+      pending.shift()!()
+      await settle()
+    }
+    expect(Buffer.from((await done)!, 'base64')).toEqual(bytes)
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 it('propagates prefetched range failures and handles early cancellation without unhandled rejections', async () => {

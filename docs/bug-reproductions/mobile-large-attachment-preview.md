@@ -8,13 +8,15 @@ Branch: `sven2048/mobile-large-attachment-preview`.
 Chat's `use-mobile-file-tap-handlers` and work item's `openBotItemFile` both route stored
 attachments to `MobileFilePreviewScreen` with `source: chatAttachment`, then
 `MobileChatAttachmentRoute`. The current main still uses the shared range iterator's
-default concurrency of one. Audio and video now request three ranges at a time, using
-the existing snapshot-pinned ordered iterator. Images retain sequential reads. Errors
-abort outstanding reads and dispose the partial Blob sink immediately.
+default concurrency of one. Audio and video now start with one full range and admit up to
+two concurrent ranges after a fast read, using the existing snapshot-pinned ordered
+iterator. Any full-range read taking 500 ms or longer disables prefetch for the rest of
+that download; already admitted reads finish in order. Images retain sequential reads.
+Errors abort outstanding reads and dispose the partial Blob sink immediately.
 
 No new host method, capability, stream, persistent cache, or native dependency is needed.
 Each payload remains 262,143 bytes, within the existing remote reply budget. At most
-786,429 raw bytes (1,048,572 Base64 characters) are prefetched per preview. The existing
+524,286 raw bytes (699,048 Base64 characters) are prefetched per preview. The existing
 whole-file Blob still retains up to the attachment cap, and Blob creation can temporarily
 copy it. This does not make memory independent of file size.
 
@@ -25,7 +27,7 @@ Folder workspaces and execution-host routing retain their existing client select
 There is no transport-specific retry: failure cancels the preview, and existing Retry
 obtains a fresh reader/epoch/snapshot. Direct-to-Relay transitions are not silently replayed.
 
-## Reproducible transport experiment
+## Original three-range transport experiment (superseded by fairness follow-up)
 
 Date: 2026-12-10 Asia/Shanghai. Mac, Node 24.11.1, headless Chrome, viewport 390 × 844.
 Generate a two-second synthetic H.264 MP4 with:
@@ -85,6 +87,133 @@ global and schema parsing, and the final gate passed all 18 checks in 42.9 secon
 The first published implementation commit is `d2b0403fa5c91e84d416b724b1adbf0399f8f10a`;
 the verified follow-up is `9533ea990f1cf0a488b309055e5ca517aba0be1e` (diagnostic-script
 assertions and evidence only).
+
+## Foreground RPC fairness follow-up
+
+The original FIFO experiment omitted real E2EE framing, compression, and priority. Its
+absolute values are not measurements of a deployed phone connection, but the regression
+is reproducible with the real production sender, too:
+
+- `MobileE2EEDesktopOutboundOwner` gives v2 text replies for `status.get`, chat actions,
+  and terminal input a high-priority lane. Range replies, stream events, and binary
+  output retain normal priority. `createDesktopMobileE2EEV2OutboundQueue` parks frames
+  above 512 KiB of `ws.bufferedAmount`; priority only reorders frames still parked in JS.
+- `RelayedPhoneReplies` retains the originating method for non-stream replies, allowing
+  the same host sender to apply that priority after execution-host forwarding. The
+  existing v2 tests cover shared-link method classification and monotonic counters.
+- Desktop/web remote calls also have a two-read bulk lane in `RuntimeRpcCallQueuePool`,
+  separate from foreground calls. The mobile `DirectRpcClient` sends through its request
+  tracker/socket session and does **not** acquire that desktop call-queue lane.
+- Bytes already passed to TCP cannot be overtaken by another WebSocket message. With a
+  bottleneck downstream of the host, `bufferedAmount` can stay zero while the receiver
+  still waits for earlier bulk data. Raising reply priority or lowering the existing
+  queue soft cap would not fix that observed case.
+
+The revised reader therefore matches the existing bulk window of two and opts into
+slow-read fallback in the existing range iterator. The first full range is sequential,
+so an already-slow link never gets an initial speculative burst. A slow later response
+permanently reduces this download to one; a late fast response cannot re-enable it.
+500 ms is a conservative admission threshold, not a latency promise: higher RTT,
+host load, or a backgrounded phone can also select sequential reads. Retry/reopen starts
+fresh. Existing callers that omit the option retain their previous behavior.
+
+This trades some uncapped-link speed for lower foreground delay. It does not guarantee
+that interactive replies meet a deadline: even the baseline's single 256 KiB range can
+hold up a narrow link for seconds. No new protocol, host scheduler, or connection is used
+by the product change, and legacy hosts accept exactly the same range requests.
+
+### Real-sender TCP experiment
+
+```sh
+ORCA_BACKGROUND_LAUNCH=1 pnpm exec tsx mobile/scripts/repro-attachment-fairness.mts /tmp/orca-synthetic.mp4 20 Infinity,2500000,125000 1,3,adaptive
+```
+
+This uses the real `E2EEChannel`, v2 handshake/sealing, compressed-frame negotiation,
+outbound owner/priority queue, mobile request tracker and attachment reader, host range
+reader, and reply budget. An independent localhost TCP proxy paces downstream bytes in
+8 KiB portions; it does not replace `ws.send` or synthesize `bufferedAmount`. Every RPC
+handler waits 100 ms. Synthetic `status.get`, `terminal.send`, and `worktree.ps` requests
+alternate at a fixed 200 ms cadence, without waiting for a previous probe to finish;
+their replies exercise real method priorities but do not execute desktop actions.
+The script reports P50/P95/P99/max, failures, peak outstanding probes, host buffer size,
+download duration, bytes, and SHA-256. It is a transport/file-wait measurement, not a
+native first-frame measurement. The older browser runner now includes the adaptive
+policy for a separate playback/seek check.
+
+The 1 Mbit/s target is a sensitivity case that puts a 20 MiB transfer into the minutes
+range; it is not an observed speed of the user's iPhone. Actual Relay routing/quotas,
+Direct/DERP transitions, Wi-Fi/cellular loss, and phone CPU remain unmeasured. Both
+framing contexts share the tested sender, but this TCP experiment uses a direct v2
+handshake and does not connect to a deployed Relay.
+
+Measured on 2026-12-10, Mac / Node 24.11.1, one completed transfer per cell. Each
+condition compares the same file. Probe counts are 6–38 per method on faster runs and
+289–308 per method on the narrow runs; P99 equals max in small samples. These are local
+observations, not percentile guarantees across networks or repeated file downloads.
+Target pacing includes user-space timer granularity, and other host work was not paused.
+
+| Downstream target | Window   | File wait s | Status P95 / P99 ms | Terminal P95 / P99 ms | Worktree P95 / P99 ms | Peak pending probes |
+| ----------------- | -------- | ----------: | ------------------: | --------------------: | --------------------: | ------------------: |
+| uncapped          | 1        |      11.432 |           129 / 129 |             135 / 135 |             127 / 127 |                   1 |
+| uncapped          | 3        |       3.855 |           118 / 118 |             158 / 158 |             117 / 117 |                   1 |
+| uncapped          | adaptive |       6.262 |           130 / 130 |             145 / 145 |             138 / 138 |                   1 |
+| 20.0 Mbit/s       | 1        |      22.755 |           263 / 296 |             237 / 284 |             248 / 279 |                   2 |
+| 20.0 Mbit/s       | 3        |      11.765 |           422 / 422 |             458 / 458 |             458 / 458 |                   3 |
+| 20.0 Mbit/s       | adaptive |      10.975 |           251 / 251 |             253 / 253 |             296 / 296 |                   2 |
+| 1.0 Mbit/s        | 1        |     185.852 |         2186 / 2288 |           2182 / 2287 |           2189 / 2284 |                  12 |
+| 1.0 Mbit/s        | 3        |     175.180 |         6435 / 6573 |           6427 / 6589 |           6440 / 6618 |                  33 |
+| 1.0 Mbit/s        | adaptive |     185.846 |         2189 / 2291 |           2188 / 2293 |           2193 / 2290 |                  12 |
+
+All completed transfers matched SHA-256 and returned every foreground probe without an
+error. The uncapped/20 Mbit/s file hash was
+`2cc169d725036eccb96b4d6ecc415a57d1173e2e46851ec8353fb4a335127e1b`; the separately
+rerun 1 Mbit/s block used
+`252aaf7bf0eec5f9869304c872e18988657a5eddf84b14f14c2bfc57fa164aab`. Every file was
+20,971,520 bytes. The adaptive policy reached two host reads on faster cases and stayed
+at one throughout the narrow case. The host socket reported a maximum buffered amount
+of **zero in every completed case**, despite the measured foreground backlog. Thus the
+production priority queue cannot correct this downstream accumulation by itself.
+
+The revised policy retains a substantial file-wait improvement on faster links and
+removes the narrow-link regression to the measured baseline. At 20 Mbit/s, worktree
+P95 still rose from 248 to 296 ms; this is convergence, not a promise that every RPC is
+unchanged. At 1 Mbit/s it deliberately gives up the three-window transfer saving of
+about 11 seconds to avoid adding roughly 4.2 seconds to foreground P95. It also gives
+up some uncapped throughput relative to three windows. A single slow response can
+keep the remainder sequential even if the link subsequently improves.
+
+The first combined full-size run ended with the existing 15-second read timeout during
+the narrow phase, before that phase produced a result row. It had no offset/error
+snapshot, so its cause is unresolved. The complete narrow comparison was rerun with
+failure diagnostics enabled and all three transfers passed; the failed attempt was
+not counted as a successful sample. Raw local evidence is in
+`/tmp/orca-62173-tools/fairness-final.jsonl`, `fairness-narrow.jsonl`, and
+`fairness-narrow.log`. No timeout was increased or suppressed in production.
+
+The TCP harness does not run the full native client reconnect/liveness state machine,
+terminal execution/output, or screencast rendering. Existing queue/E2EE tests passed
+14 checks, including high-priority draining, counter ordering, and forwarded method
+classification. The shared range suite passed five checks, including a new deterministic
+concurrency invariant: initial admission is one, a slow read drains the window, and a
+late faster reply cannot re-enable prefetch. Mobile TypeScript checking passed. The
+final `ORCA_BACKGROUND_LAUNCH=1 pnpm check:changed` gate passed all 31 checks in
+130.2 seconds; targeted lint, formatting, and `git diff --check` also passed.
+
+The updated browser runner also passed all nine transfer/playback/seek cells and its
+abort/disconnect/late-reply checks. At 100 ms uncapped, baseline/adaptive download was
+9.345 / 4.907 s and first frame 9.387 / 4.934 s; with the original FIFO 20 Mbit/s model,
+download was 20.792 / 12.312 s and first frame 20.818 / 12.354 s. The same-run three-window
+first frames were 3.326 s and 12.002 s respectively. Its checksum was
+`a60c0e39b8b45835576c9d287bf53994709a3ce14792c85446ef7ea09a34defd`;
+`/tmp/orca-62173-tools/fairness-browser.jsonl` retains all results, including noisier
+zero-delay warm-up samples. This does not change the native-UI acceptance limits below.
+
+The adaptive web bundle passed build verification, build ID
+`016a6bf74b57f71ea07ac8df6d6b79b23b314587fdf85acabb798a9d7e8eab48`.
+It is prepared at `/tmp/orca-62173-tools/adaptive-web`; the earlier `fixed-web` artifact
+still represents the superseded three-window build. No blocked simulator path was
+retried during this fairness follow-up. The previous HTML worker mailbox was unavailable
+when queried for a newly safe input route, so no new normal-entry result is claimed.
 
 ## iOS normal-entry verification: blocked by local simulator tooling
 

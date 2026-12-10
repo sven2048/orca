@@ -107,13 +107,17 @@ async function main() {
     ]) {
       latency = condition.latency
       bytesPerSecond = condition.bytesPerSecond
-      for (const concurrency of [1, 3]) {
+      for (const options of [
+        { concurrency: 1 },
+        { concurrency: 3 },
+        { concurrency: 2, maxPrefetchReadMs: 500 }
+      ]) {
         maxActive = 0
         const result = await page.evaluate(
-          async ({ url, path, concurrency }) => {
-            return await window.repro.measure(url, path, concurrency)
+          async ({ url, path, concurrency, maxPrefetchReadMs }) => {
+            return await window.repro.measure(url, path, concurrency, maxPrefetchReadMs)
           },
-          { url: `ws://127.0.0.1:${address.port}`, path, concurrency }
+          { url: `ws://127.0.0.1:${address.port}`, path, ...options }
         )
         if (result.sha256 !== expected) {
           throw new Error('Downloaded content differs')

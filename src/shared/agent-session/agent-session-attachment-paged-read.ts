@@ -18,6 +18,8 @@ export class AttachmentOverSizeLimitError extends Error {}
 export type AttachmentRangeReadOptions = {
   /** Number of ranges kept in flight at once; defaults to 1 (sequential). */
   concurrency?: number
+  /** Start sequentially; a read this slow disables prefetch for the rest of the download. */
+  maxPrefetchReadMs?: number
 }
 
 /** The file's ranges as base64, in order, every one pinned to the first one's snapshot. */
@@ -28,7 +30,12 @@ export async function* attachmentBase64Ranges(
   options?: AttachmentRangeReadOptions
 ): AsyncGenerator<{ base64: string; offset: number; size: number }> {
   const rawConcurrency = options?.concurrency ?? 1
-  const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : 1
+  const maxConcurrency = Number.isFinite(rawConcurrency)
+    ? Math.max(1, Math.floor(rawConcurrency))
+    : 1
+  const maxPrefetchReadMs = options?.maxPrefetchReadMs
+  let prefetchAllowed = true
+  let concurrency = maxPrefetchReadMs === undefined ? maxConcurrency : 1
   // A one-byte probe learns the size, so a file over the cap costs no real range.
   const { size, snapshot } = attachmentTextChunkSchema.parse(
     await read({ path, offset: 0, length: 1 })
@@ -39,7 +46,16 @@ export async function* attachmentBase64Ranges(
   const pending: { offset: number; promise: Promise<unknown> }[] = []
   let nextOffset = 0
   const launchRead = (offset: number): Promise<unknown> => {
-    const promise = read({ path, offset, length: CHUNK_BYTES, expectedSnapshot: snapshot })
+    const startedAt = performance.now()
+    const promise = read({ path, offset, length: CHUNK_BYTES, expectedSnapshot: snapshot }).then(
+      (chunk) => {
+        if (maxPrefetchReadMs !== undefined) {
+          prefetchAllowed &&= performance.now() - startedAt < maxPrefetchReadMs
+          concurrency = prefetchAllowed ? maxConcurrency : 1
+        }
+        return chunk
+      }
+    )
     // Suppress unhandled rejections if a later prefetched range fails while an earlier one is awaited.
     void promise.catch(() => {})
     return promise
